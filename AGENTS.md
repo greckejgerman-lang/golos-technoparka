@@ -28,3 +28,8 @@ use the editor.
   own key and store it in Secrets.
 - **Secrets.** Lovable manages them. Do not put secret values in the repo.
 <!-- LOVABLE:END -->
+
+## Project Architecture Rules
+
+- Keep TanStack Start server-function modules (`*.functions.ts`) in `src/functions/` rather than `src/server/` so client route/component imports pass import protection.
+- Keep `public.survey_responses` inaccessible to `anon` and `authenticated` roles; perform validated writes via `submitSurveyResponse` and serve public aggregated results strictly via `public.get_survey_statistics()`.
