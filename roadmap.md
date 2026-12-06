@@ -1,0 +1,2 @@
+- [x] Opt-in Cloudflare D1 adapter, schema, wrangler config, docs, tests (Supabase default)
+- [ ] Owner: Cloudflare account, D1 create, deploy to workers.dev, test from Belarusian networks (cloudflare/README.md)

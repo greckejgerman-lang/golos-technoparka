@@ -33,3 +33,6 @@ use the editor.
 
 - Keep TanStack Start server-function modules (`*.functions.ts`) in `src/functions/` rather than `src/server/` so client route/component imports pass import protection.
 - Keep `public.survey_responses` inaccessible to `anon` and `authenticated` roles; perform validated writes via `submitSurveyResponse` and serve public aggregated results strictly via `public.get_survey_statistics()`.
+- Survey storage backend is chosen by `DATA_BACKEND` (`d1` = Cloudflare D1 via `src/functions/survey-d1.server.ts`; anything else = Lovable Cloud, the default). Why: D1 is an opt-in experiment and Lovable Cloud must stay the working fallback.
+- Keep Wrangler config in `cloudflare/`, never in the repo root. Why: Nitro merges a root wrangler file into the Lovable publish build.
+- Statistics mapping lives in `src/lib/survey-stats.ts` and is shared by both backends; D1 queries must stay aggregate-only and never select `*_other`.

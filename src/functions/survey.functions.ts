@@ -2,18 +2,14 @@ import { createServerFn } from "@tanstack/react-start";
 import { createClient } from "@supabase/supabase-js";
 import type { Database } from "@/integrations/supabase/types";
 import {
-  SURVEY_QUESTIONS,
   surveySubmissionSchema,
-  type QuestionKey,
   type SurveyStatistics,
   type SurveySubmissionInput,
 } from "@/lib/survey";
+import { buildSurveyStatistics, type RawSurveyStats } from "@/lib/survey-stats";
 
-interface RawStatsRpcResponse {
-  total_responses?: number;
-  last_submitted_at?: string | null;
-  counts?: Partial<Record<QuestionKey, Record<string, number>>>;
-}
+// DATA_BACKEND=d1 switches storage to Cloudflare D1; anything else keeps Lovable Cloud (default).
+const useD1 = () => process.env["DATA_BACKEND"] === "d1";
 
 export const submitSurveyResponse = createServerFn({ method: "POST" })
   .inputValidator((input: SurveySubmissionInput) => {
@@ -25,6 +21,16 @@ export const submitSurveyResponse = createServerFn({ method: "POST" })
     return parsed.data;
   })
   .handler(async ({ data }) => {
+    if (useD1()) {
+      const { insertResponseD1 } = await import("./survey-d1.server");
+      try {
+        await insertResponseD1(data);
+      } catch (e) {
+        console.error("Failed to insert survey response (D1):", e instanceof Error ? e.message : e);
+        throw new Error("Не удалось сохранить ответы. Попробуй ещё раз чуть позже.");
+      }
+      return { ok: true as const };
+    }
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
     const { error } = await supabaseAdmin.from("survey_responses").insert({
       q1_reason: data.q1_reason,
@@ -48,6 +54,15 @@ export const submitSurveyResponse = createServerFn({ method: "POST" })
 
 export const getSurveyStats = createServerFn({ method: "GET" }).handler(
   async (): Promise<SurveyStatistics> => {
+    if (useD1()) {
+      const { fetchStatsD1 } = await import("./survey-d1.server");
+      try {
+        return buildSurveyStatistics(await fetchStatsD1());
+      } catch (e) {
+        console.error("Failed to fetch survey statistics (D1):", e instanceof Error ? e.message : e);
+        throw new Error("Не удалось загрузить статистику опроса.");
+      }
+    }
     const url = process.env["SUPABASE_URL"];
     const key = process.env["SUPABASE_PUBLISHABLE_KEY"];
     if (!url || !key) {
@@ -74,29 +89,6 @@ export const getSurveyStats = createServerFn({ method: "GET" }).handler(
       throw new Error("Не удалось загрузить статистику опроса.");
     }
 
-    const raw = (data ?? {}) as RawStatsRpcResponse;
-    const totalResponses = typeof raw.total_responses === "number" ? raw.total_responses : 0;
-    const rawCounts = raw.counts ?? {};
-
-    const questions = SURVEY_QUESTIONS.map((q) => {
-      const qCounts = rawCounts[q.key] ?? {};
-      const items = q.options.map((label) => {
-        const count = typeof qCounts[label] === "number" ? qCounts[label] : 0;
-        const percentage = totalResponses > 0 ? Math.round((count / totalResponses) * 1000) / 10 : 0;
-        return { label, count, percentage };
-      });
-      return {
-        number: q.number,
-        key: q.key,
-        title: q.title,
-        items,
-      };
-    });
-
-    return {
-      totalResponses,
-      lastSubmittedAt: raw.last_submitted_at ?? null,
-      questions,
-    };
+    return buildSurveyStatistics((data ?? {}) as RawSurveyStats);
   },
 );

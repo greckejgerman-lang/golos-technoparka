@@ -1,0 +1,26 @@
+# Cloudflare Workers + D1 experiment config. Kept OUT of the project root on purpose:
+# Nitro merges a root wrangler file into the Lovable publish build.
+# Deploy manually: see cloudflare/README.md. No secrets belong in this file.
+name = "golos-technoparka"
+main = "../.output/server/index.mjs"
+compatibility_date = "2025-09-01"
+compatibility_flags = ["nodejs_compat"]
+no_bundle = true
+workers_dev = true
+rules = [{ type = "ESModule", globs = ["**/*.mjs", "**/*.js"] }]
+
+[assets]
+binding = "ASSETS"
+directory = "../.output/public"
+
+[vars]
+DATA_BACKEND = "d1"
+
+[observability]
+enabled = false
+
+[[d1_databases]]
+binding = "DB"
+database_name = "golos-db"
+database_id = "REPLACE_WITH_ID_FROM_wrangler_d1_create"
+migrations_dir = "migrations"
