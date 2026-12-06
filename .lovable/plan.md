@@ -1,69 +1,77 @@
-# Аудит переносимости «Голос Технопарка» и план миграции
+# Experiment: "Голос Технопарка" on Cloudflare Workers + D1 ($0)
 
-Важно: доступность из Беларуси без VPN нельзя гарантировать без реальной проверки из белорусских сетей (А1, МТС, life:), домашний и мобильный интернет, а также сеть самого Технопарка. Каждый вариант ниже заканчивается такой проверкой.
+Availability warning: Cloudflare reachability from Belarus cannot be guaranteed. Belarusian operators have throttled or blocked Cloudflare IP ranges at times. Test the `*.workers.dev` URL and any custom domain from A1, MTS and life:, on mobile and home internet and the Technopark Wi-Fi, without VPN, before sending any participant there. Note that the current lovable.app site is also served through Cloudflare, so test it in the same session as a baseline.
 
-## Что сейчас в проекте (проверено)
-- Сайт: TanStack Start (React) с серверным рендерингом, собирается под Cloudflare Workers, опубликован на golos-technoparka.lovable.app.
-- Серверная логика: 2 серверные функции в `src/functions/survey.functions.ts`: `submitSurveyResponse` (запись через сервисный ключ) и `getSurveyStats` (вызов `get_survey_statistics()` с публичным ключом).
-- Данные: таблица `public.survey_responses` (без доступа для anon/authenticated) и функция `get_survey_statistics()` в Lovable Cloud. Файловое хранилище, вход по аккаунтам, ИИ и Edge Functions не используются.
-- Браузер напрямую к базе не обращается: весь трафик идёт на домен сайта. Поэтому участнику нужен доступ только к одному домену.
+## Current state (verified this turn)
+- TanStack Start with SSR. The build already targets Cloudflare Workers (Nitro, `vite.config.ts`), so the runtime fits Workers and Pages is not needed.
+- Two server functions in `src/functions/survey.functions.ts`: `submitSurveyResponse` inserts with the service-role client, and `getSurveyStats` calls `get_survey_statistics()`.
+- Table `survey_responses`: `id uuid`, `q1_reason`, `q1_other?`, `q2_memorable`, `q2_other?`, `q3_meaning`, `q3_other?`, `q4_return_intent`, `q5_return_attraction`, `q6_miss_most`, `created_at timestamptz`.
+- `get_survey_statistics()` returns `{total_responses, last_submitted_at, counts:{q1_reason..q6_miss_most:{label:count}}}`. It never returns `_other` text.
+- **The live table holds 0 rows right now**, so nothing needs migrating today. The export step only matters if responses arrive before the switch.
+- The browser never talks to the database directly. Everything goes through the site's own domain.
 
-## Из чего состоит риск блокировки
-1. Домен `*.lovable.app` и IP-адреса Cloudflare, через которые он отдаётся.
-2. Сервер базы данных. Браузер к нему не ходит, поэтому для участников это не риск; риск есть только для серверной части.
+## Fallback and safety rules
+- The Lovable site, Lovable Cloud and their data are not touched. Everything new runs in a separate Cloudflare account and Worker.
+- The Cloudflare build lives on its own git branch, `cloudflare-d1`. The `main` branch that Lovable publishes stays unchanged.
+- Lovable does not deploy to Cloudflare. The owner deploys with Wrangler or with Cloudflare's Git integration on that branch.
 
-## Вариант A: свой домен на текущем хостинге Lovable
-- Шаги: купить или подключить домен (например, `golos-tehnopark.by` у белорусского регистратора, или .com/.org), подключить его в Project Settings → Domains, сделать основным (Primary), опубликовать.
-- Что меняется: имя домена. Сайт по-прежнему отдаётся через Cloudflare, база остаётся в Lovable Cloud.
-- Помогает, если заблокировано именно имя `lovable.app`. Не помогает, если операторы режут IP-диапазоны Cloudflare или замедляют Cloudflare в целом.
-- Стоимость: платный план Lovable (нужен для своего домена), домен .by около 30–60 BYN в год, .com около 10–15 USD в год.
-- Код не трогаем, данные не переносим. Срок: 1 день плюс ожидание DNS.
-- Действия владельца: покупка домена, DNS-записи (A и TXT `_lovable`), публикация.
+## Incompatibilities to resolve
+1. `@lovable.dev/vite-tanstack-config` targets Cloudflare, but D1 bindings have to be reached at runtime through `env`. In TanStack Start/Nitro that is `getEvent().context.cloudflare.env` (or `import { env } from "cloudflare:workers"`). Verify which one this Nitro version exposes.
+2. The Supabase pieces have to stay out of the Cloudflare build: `start.ts` uses `attachSupabaseAuth`, and the `client.ts` imports would fail without the `SUPABASE_*` variables. They are lazy, so they should be harmless as long as no code path calls them. Check this at the first step.
+3. Lovable dev-only plugins such as error reporting must not depend on the Lovable sandbox in the production build.
+4. Free-plan limits: Workers allows 100k requests/day and 10 ms CPU per request; D1 allows 5 GB, 5M reads/day and 100k writes/day. Survey volume is far below this.
 
-## Вариант B: полный перенос сайта и базы на сервер в Беларуси
-- Хостинг: VPS у белорусского провайдера (например, hoster.by, becloud, A1 Cloud). Ориентир 20–60 BYN в месяц за 2 vCPU / 2–4 ГБ.
-- Сайт: собрать в Node-режиме (Nitro target `node-server`) вместо Cloudflare и запустить через systemd/pm2 или Docker за Nginx с HTTPS (Let's Encrypt или сертификат от регистратора .by).
-- База: самый простой путь — обычный PostgreSQL на том же сервере. Supabase целиком поднимать не нужно: сейчас используются только одна таблица и одна функция. Запись и статистику переводим на прямой драйвер `pg` (2 запроса), убирая зависимость от `@supabase/supabase-js`.
-- Альтернатива: self-hosted Supabase в Docker. Тяжелее (8+ контейнеров, от 4 ГБ RAM), а пользы для этого проекта нет.
-- Плюсы: всё в белорусской сети, нет зависимости от Cloudflare и зарубежных серверов, проще с требованиями о хранении данных в РБ.
-- Минусы: админить сервер, обновления, бэкапы, мониторинг — на владельце. Lovable больше не публикует сайт: изменения из редактора выкатываются вручную через GitHub.
-- Срок: 2–5 дней с проверками.
+## D1 schema
+```sql
+CREATE TABLE survey_responses (
+  id TEXT PRIMARY KEY,                 -- crypto.randomUUID()
+  q1_reason TEXT NOT NULL, q1_other TEXT,
+  q2_memorable TEXT NOT NULL, q2_other TEXT,
+  q3_meaning TEXT NOT NULL, q3_other TEXT,
+  q4_return_intent TEXT NOT NULL,
+  q5_return_attraction TEXT NOT NULL,
+  q6_miss_most TEXT NOT NULL,
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+);
+```
+- CHECK constraints for the allowed options are optional. The server already validates with the same Zod schema in `src/lib/survey.ts`.
 
-## Вариант C (промежуточный): сайт в Беларуси, база в Lovable Cloud
-- На белорусском VPS работает только сайт с серверными функциями, а они ходят в Lovable Cloud по `SUPABASE_URL`.
-- Участники видят только белорусский сервер. Но исходящие запросы с сервера к базе могут пострадать от тех же ограничений — это надо проверить с самого VPS.
-- Проблема: сервисный ключ на Lovable Cloud недоступен, поэтому `submitSurveyResponse` в таком виде на внешнем сервере не заработает. Нужно сменить запись на безопасную функцию в базе (`SECURITY DEFINER` с проверкой входа, вызываемую публичным ключом) — это меняет текущее правило «запись только через серверную функцию с сервисным ключом». Поэтому вариант B проще и честнее.
+## Statistics in D1
+SQLite has no `jsonb_object_agg`, so the Worker runs one query and builds the same JSON shape:
+```sql
+SELECT 'q1_reason' q, q1_reason v, count(*) c FROM survey_responses GROUP BY 2
+UNION ALL ... (q2–q6)
+```
+It also runs `SELECT count(*), max(created_at) FROM survey_responses`. The existing mapping to `SurveyStatistics` (labels, zero counts, percentages) is reused unchanged.
 
-## Что обязательно мигрировать при B
-1. Схема: таблица `survey_responses` (колонки q1–q6, `_other`, `created_at`), ограничения, функция `get_survey_statistics()`.
-2. Уже собранные ответы: выгрузить все строки в CSV/SQL (это может сделать Lovable в режиме сборки через запрос к базе), загрузить в новый PostgreSQL, сверить число строк и результат статистики до и после.
-3. На время переключения закрыть приём ответов (короткое окно), сделать финальную выгрузку, переключить DNS, затем отключить приём в старом месте, чтобы ответы не разошлись по двум базам.
-4. Код: адаптер для Node-сборки, замена клиента Supabase на `pg`, тесты валидации остаются как есть.
+## Privacy
+- D1 is reachable only through the Worker binding. It has no public REST endpoint, and no route returns rows.
+- Only the two server functions exist: insert (validated) and aggregates (no `_other` text).
+- Reading `_other` answers is possible only for the owner, with `wrangler d1 execute` from their own account.
+- No IP addresses or fingerprints are stored. Cloudflare's default logs keep request metadata, so turn Workers Logs off or keep them minimal.
 
-## Секреты и настройки при B
-- `DATABASE_URL` (строка подключения к PostgreSQL, только на сервере).
-- Отдельная роль БД для приложения с правами только INSERT в таблицу и EXECUTE функции статистики.
-- Переменные `SUPABASE_*` и сервисный ключ больше не нужны.
-- Nginx и HTTPS-сертификат, DNS A-запись на IP сервера, межсетевой экран (наружу только 80/443 и SSH по ключу), ежедневный `pg_dump` с хранением копий вне сервера.
+## Export and import of existing responses
+1. Export read-only from Lovable Cloud. This changes nothing there. In build mode Lovable can run `SELECT ... FROM survey_responses ORDER BY created_at` and save it as a SQL file of `INSERT` statements (values escaped, timestamps in ISO UTC) under the user's files.
+2. Import: `wrangler d1 execute golos-db --remote --file=export.sql`.
+3. Check: compare the row count and the statistics JSON between the two sites. They must match.
+4. At cutover, freeze one side or accept that answers are split. Statistics can be merged later by re-exporting the delta by `created_at`. The data is 0 rows now, so the simplest option is to switch before collection starts.
 
-## Что стоит денег
-- A: платный план Lovable и домен.
-- B: VPS (ежемесячно), домен, по желанию платный сертификат и резервное хранилище. План Lovable для хостинга не нужен.
-- C: VPS, домен и Lovable Cloud.
+## Cloudflare account steps (owner, $0)
+1. Create a free Cloudflare account. No card is needed for Workers Free or D1 Free.
+2. `npm i -g wrangler`, then `wrangler login`.
+3. `wrangler d1 create golos-db` and copy `database_id` into `wrangler.toml`:
+   `[[d1_databases]] binding="DB" database_name="golos-db" database_id="…"`
+4. `wrangler d1 execute golos-db --remote --file=schema.sql`
+5. `npm run build`, then `wrangler deploy` to get `golos-technoparka.<sub>.workers.dev`.
+6. Optional: a custom domain needs the domain on Cloudflare DNS (the domain itself costs money, so it is outside $0).
+- Secrets: none required. D1 is a binding, not a key. For CI only, `CLOUDFLARE_API_TOKEN` (Workers Scripts Edit + D1 Edit) and `CLOUDFLARE_ACCOUNT_ID` go in GitHub secrets, never in the repo.
 
-## Проверка доступности (обязательна для любого варианта)
-- До переключения: открыть текущий lovable.app и тестовый адрес нового варианта с 3 белорусских операторов (мобильный и домашний) и из Wi-Fi Технопарка без VPN; пройти опрос и открыть результаты.
-- Инструменты: проверить с устройств людей в Минске; дополнительно можно использовать сервисы проверки из узлов в РБ (например, check-host.net с белорусскими узлами), но они не заменяют проверку у реальных операторов.
-- Записать результат по каждой сети. Переключать участников только после успешной проверки.
+## Smallest safe first step
+On the `cloudflare-d1` branch, add `wrangler.toml` plus a `src/server/db.server.ts` adapter. Switch only `getSurveyStats` to D1 behind a `DATA_BACKEND=d1` variable, with Supabase as the default. Deploy to workers.dev with an empty D1. Confirm that the pages render, the results page shows 0, and the site opens from Belarusian networks. Then switch `submitSurveyResponse`, test a submission, and confirm that invalid input and personal data in "Другое" are still rejected server-side (the existing validation tests stay green).
 
-## Рекомендация
-1. Сначала за полчаса проверить, открывается ли текущий lovable.app из белорусских сетей. Если да — вариант A для надёжного «своего» адреса.
-2. Если есть блокировки или нужна независимость от зарубежной инфраструктуры — вариант B с обычным PostgreSQL.
-
-## Действия владельца
-- Выбрать вариант и бюджет; купить домен; для B — арендовать VPS и выдать доступ по SSH (или развернуть по инструкции); организовать проверку у реальных операторов; согласовать окно переключения; решить, когда удалить данные в Lovable Cloud после переноса.
-
-## Технические детали (для B)
-- `vite.config.ts`: передать в `defineConfig` цель Nitro `node-server` (проверить, что `@lovable.dev/vite-tanstack-config` поддерживает переопределение; если нет — отдельный конфиг для внешней сборки).
-- `src/functions/survey.functions.ts`: заменить обращения к Supabase на `pg` Pool из модуля `*.server.ts`; SQL: `INSERT ... VALUES ($1..$9)` и `SELECT public.get_survey_statistics()`.
-- Выгрузка: `COPY (SELECT * FROM public.survey_responses) TO STDOUT CSV HEADER`, загрузка `\copy`; сравнить `count(*)` и JSON статистики.
+## Order of work
+1. Network test of the current lovable.app and a test workers.dev "hello" page from Belarus. This costs nothing and decides whether the rest is worth doing.
+2. First step above.
+3. Switch submissions to D1, add tests for the D1 stats mapping (same expected output as the current function).
+4. Export/import if rows exist, then verify the counts.
+5. Point participants to the URL that passed the network test. Keep lovable.app as fallback.
